@@ -60,8 +60,16 @@ else
     PYTHON_LIB_TYPE=
 endif
 
-CFLAGS = -Wall -std=c++11 -gdwarf-3 -m64 -Werror $(OPTIMIZATION) $(PICKY_FLAGS) $(VISIBILITY) -D $(ARCH_ENUM_HEADER)
-LFLAGS = -lpthread -static-libstdc++ -static-libgcc -L$(PYTHON_LIB) -lpython$(PYTHON_VER)$(PYTHON_LIB_TYPE) -lutil -ldl -rdynamic
+CFLAGS = -Wall -std=c++11 -gdwarf-3 -m64 -Wno-unknown-warning-option -Wno-mismatched-tags -Wno-inconsistent-missing-override -Wno-overloaded-virtual -Wno-unused-value -Wno-deprecated-declarations $(OPTIMIZATION) $(PICKY_FLAGS) $(VISIBILITY) -D $(ARCH_ENUM_HEADER)
+LFLAGS_LINUX = -lpthread -static-libstdc++ -static-libgcc -L$(PYTHON_LIB) -lpython$(PYTHON_VER)$(PYTHON_LIB_TYPE) -lutil -ldl -rdynamic
+LFLAGS_DARWIN = -lpthread -L$(PYTHON_LIB) -lpython$(PYTHON_VER)$(PYTHON_LIB_TYPE) -ldl -undefined dynamic_lookup
+
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Darwin)
+    LFLAGS = $(LFLAGS_DARWIN)
+else
+    LFLAGS = $(LFLAGS_LINUX)
+endif
 
 ALL_OBJS := $(ALL_SRCS:%.cc=$(OBJ_DIR)/%.o)
 ALL_DEPS := $(ALL_SRCS:%.cc=$(DEP_DIR)/%.d)

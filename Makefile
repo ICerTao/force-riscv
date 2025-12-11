@@ -15,7 +15,7 @@
 #
 
 export FORCE_CC ?= g++
-PYVER != python3 --version | sed -n -e 's/Python \(3\.[[:digit:]]\+\)\..*/\1/p'
+PYVER := $(shell python3 --version | sed -n -e 's/Python \(3\.[[:digit:]]\+\)\..*/\1/p')
 export FORCE_PYTHON_VER ?= $(PYVER)
 
 # this really ought to use pkg-config - there could be more than one include
