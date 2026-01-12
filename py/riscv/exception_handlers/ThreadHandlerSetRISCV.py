@@ -17,7 +17,10 @@ from base.exception_handlers.ThreadHandlerSet import ThreadHandlerSet
 from riscv.MemoryBank import MemoryBankRISCV
 from riscv.PrivilegeLevel import PrivilegeLevelRISCV
 from riscv.SecurityState import SecurityStateRISCV
-from riscv.exception_handlers.ExceptionClass import ExceptionClassRISCV
+from riscv.exception_handlers.ExceptionClass import (
+    ExceptionClassRISCV,
+    InterruptClassRISCV,
+)
 
 
 class ThreadHandlerSetRISCV(ThreadHandlerSet):
@@ -25,6 +28,13 @@ class ThreadHandlerSetRISCV(ThreadHandlerSet):
         super().__init__(gen_thread, memBankHandlerRegistryRepo, factory, exceptionsStack)
 
         self.currentPrivLevel = None
+
+        # Vector mode configuration (default: Direct mode)
+        self.mVectorMode = False
+
+        # Custom interrupt handlers for Vector mode
+        # Key: InterruptClassRISCV, Value: (module_name, class_name)
+        self.mCustomInterruptHandlers = {}
 
     # return set of scratch (gpr) registers for a handler set.
     # NOTE: call this method after handlers are generated
@@ -90,18 +100,120 @@ class ThreadHandlerSetRISCV(ThreadHandlerSet):
     def getMemoryBanks(self):
         return tuple(MemoryBankRISCV)
 
+    def setVectorMode(self, aEnabled):
+        """Enable or disable Vector mode for interrupt handling.
+
+        Args:
+            aEnabled: True for Vector mode, False for Direct mode
+        """
+        self.mVectorMode = aEnabled
+        self.debugPrint(
+            "Vector mode set to: %s" % ("ENABLED" if aEnabled else "DISABLED")
+        )
+
+    def isVectorMode(self):
+        """Return whether Vector mode is enabled."""
+        return self.mVectorMode
+
+    def assignVectorInterruptHandlers(self, aCustomHandlers):
+        """Assign custom interrupt handlers for Vector mode.
+
+        Args:
+            aCustomHandlers: Dict mapping InterruptClassRISCV to (module, class)
+        """
+        self.mCustomInterruptHandlers = aCustomHandlers
+
+        # Propagate to privilege level handler sets
+        for priv_level in self.getPrivilegeLevels():
+            self.priv_level_handler_sets[priv_level].assignVectorInterruptHandlers(
+                aCustomHandlers
+            )
+
     def getVectorTableSize(self):
-        return 0x80
+        """Return the size of the vector table.
+
+        In Direct mode: 0x100 (sync at 0x0, async at 0x80)
+        In Vector mode: 0x100 (enough for highest interrupt cause * 4)
+            - Highest cause is 11 (External M) -> 11 * 4 = 44 bytes
+            - Plus space for sync exception handler code
+        """
+        if self.mVectorMode:
+            # Vector mode: sync exceptions at BASE, interrupts at BASE + 4*cause
+            # Max cause is 11 (MACHINE_EXTERNAL), so max offset is 44
+            # We need space for jump instructions at each entry (4 bytes each)
+            # Plus some buffer for the sync exception dispatch
+            return 0x100
+        else:
+            # Direct mode: sync (0x0) and async (0x80) vector entries
+            return 0x100
 
     def getVectorOffsetIncrement(self):
-        return 0x80
+        """Return the increment between vector entries.
+
+        In Direct mode: 0x80 (two entries: sync and async)
+        In Vector mode: 4 (one JAL instruction per interrupt cause)
+        """
+        if self.mVectorMode:
+            return 4
+        else:
+            return 0x80
+
+    def getInterruptVectorOffsets(self):
+        """Return the list of interrupt vector offsets for Vector mode.
+
+        Each interrupt type has its entry at BASE + 4 * cause.
+
+        Returns:
+            List of (offset, InterruptClassRISCV) tuples
+        """
+        offsets = []
+        for interrupt_class in InterruptClassRISCV:
+            offset = 4 * interrupt_class.value
+            offsets.append((offset, interrupt_class))
+        return sorted(offsets, key=lambda x: x[0])
 
     def getNextVectorBaseAddress(self, aNextAvailableAddress):
         vector_base_address = (aNextAvailableAddress + 0xFFF) & (~0xFFF)
         return vector_base_address
 
     def isSynchronousVectorEntry(self, aVectorOffset):
+        """Check if the given offset is for synchronous exceptions.
+
+        In Direct mode: offset 0x0 is for sync exceptions
+        In Vector mode: offset 0x0 is for sync exceptions (all sync go to BASE)
+        """
         return aVectorOffset == 0x0
+
+    def isInterruptVectorEntry(self, aVectorOffset):
+        """Check if the given offset is for an interrupt in Vector mode.
+
+        In Vector mode, interrupts have entries at BASE + 4*cause.
+        """
+        if not self.mVectorMode:
+            return aVectorOffset == 0x80
+
+        # Check if this offset corresponds to a known interrupt cause
+        for interrupt_class in InterruptClassRISCV:
+            if aVectorOffset == 4 * interrupt_class.value:
+                return True
+        return False
+
+    def getInterruptClassForOffset(self, aVectorOffset):
+        """Get the interrupt class for a given vector offset.
+
+        Args:
+            aVectorOffset: The offset from vector base address
+
+        Returns:
+            InterruptClassRISCV or None if not an interrupt offset
+        """
+        if not self.mVectorMode:
+            return None
+
+        for interrupt_class in InterruptClassRISCV:
+            if aVectorOffset == 4 * interrupt_class.value:
+                return interrupt_class
+        return None
 
     def getVectorEntryErrorCode(self):
         return 65

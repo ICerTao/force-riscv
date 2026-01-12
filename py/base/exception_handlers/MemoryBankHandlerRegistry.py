@@ -59,6 +59,12 @@ class MemoryBankHandlerRegistry(object):
     def getExceptionHandler(self, aExceptionHandlerClassName):
         return self._mHandlerRegistry.getExceptionHandler(aExceptionHandlerClassName)
 
+    # Check if an exception handler with the given name exists.
+    #
+    #  @param aExceptionHandlerClassName The exception handler class name.
+    def hasExceptionHandler(self, aExceptionHandlerClassName):
+        return self._mHandlerRegistry.hasExceptionHandler(aExceptionHandlerClassName)
+
     # Search for the specified exception handler by name. If an instance
     # exists, return it; otherwise, create a new instance and store it for
     # future retrieval. It is assumed that no two exception handler classes

@@ -202,6 +202,40 @@ class ThreadHandlerSet(Sequence):
     def isSynchronousVectorEntry(self, aVectorOffset):
         raise NotImplementedError
 
+    def isVectorMode(self):
+        """Return whether Vector mode is enabled for interrupt handling.
+
+        Override in subclass to support Vector mode.
+        """
+        return False
+
+    def isInterruptVectorEntry(self, aVectorOffset):
+        """Check if the given offset is for an interrupt in Vector mode.
+
+        Override in subclass to support Vector mode.
+        """
+        return not self.isSynchronousVectorEntry(aVectorOffset)
+
+    def getInterruptClassForOffset(self, aVectorOffset):
+        """Get the interrupt class for a given vector offset.
+
+        Override in subclass to support Vector mode.
+
+        Returns:
+            Interrupt class enum or None if not an interrupt offset
+        """
+        return None
+
+    def getInterruptVectorOffsets(self):
+        """Return the list of interrupt vector offsets for Vector mode.
+
+        Override in subclass to support Vector mode.
+
+        Returns:
+            List of (offset, interrupt_class) tuples
+        """
+        return []
+
     def getVectorEntryErrorCode(self):
         raise NotImplementedError
 
@@ -291,9 +325,46 @@ class ThreadHandlerSet(Sequence):
         # synchronous exception dispatcher, or to an asynchronous exception
         # handler
         vector_base_addr = self.vector_offset_tables[priv_level_security_state]
+
+        if self.isVectorMode():
+            # Vector mode: generate entries for sync exceptions and each interrupt type
+            self._genVectorModeEntries(
+                handler_set, securityState, privLevel, vector_base_addr,
+                sync_dispatch_addr, default_mem_bank, priv_level_security_state
+            )
+        else:
+            # Direct mode: generate sync (offset 0x0) and async (offset 0x80) entries
+            self._genDirectModeEntries(
+                handler_set, securityState, privLevel, vector_base_addr,
+                sync_dispatch_addr, default_mem_bank, priv_level_security_state
+            )
+
+        for mem_bank_handler_registry in self.memBankHandlerRegistries:
+            for (
+                handler_name,
+                handler_start_addr,
+                handler_end_addr,
+            ) in handler_set.getHandlerBoundaries(mem_bank_handler_registry.mMemBank):
+                self._recordSpecificHandlerBoundary(
+                    mem_bank_handler_registry.mMemBank,
+                    handler_name,
+                    handler_start_addr,
+                    handler_end_addr,
+                )
+
+    def _genDirectModeEntries(
+        self, handler_set, securityState, privLevel, vector_base_addr,
+        sync_dispatch_addr, default_mem_bank, priv_level_security_state
+    ):
+        """Generate vector table entries for Direct mode.
+
+        In Direct mode, there are two entries:
+        - Offset 0x0: Synchronous exceptions
+        - Offset 0x80: Asynchronous exceptions (interrupts)
+        """
         for vec_offset in range(
             0, self.getVectorTableSize(), self.getVectorOffsetIncrement()
-        ):  # for each exception vector offset
+        ):
             branch_addr = vector_base_addr + vec_offset
 
             if self.isSynchronousVectorEntry(vec_offset):
@@ -345,18 +416,71 @@ class ThreadHandlerSet(Sequence):
                     branch_addr,
                 )
 
-        for mem_bank_handler_registry in self.memBankHandlerRegistries:
-            for (
-                handler_name,
-                handler_start_addr,
-                handler_end_addr,
-            ) in handler_set.getHandlerBoundaries(mem_bank_handler_registry.mMemBank):
-                self._recordSpecificHandlerBoundary(
-                    mem_bank_handler_registry.mMemBank,
-                    handler_name,
-                    handler_start_addr,
-                    handler_end_addr,
-                )
+    def _genVectorModeEntries(
+        self, handler_set, securityState, privLevel, vector_base_addr,
+        sync_dispatch_addr, default_mem_bank, priv_level_security_state
+    ):
+        """Generate vector table entries for Vector mode.
+
+        In Vector mode:
+        - Offset 0x0: Synchronous exceptions (same as Direct mode)
+        - Offset 4*cause: Each interrupt type has its own entry
+
+        Each interrupt entry contains a single JAL instruction that jumps
+        to the corresponding interrupt handler.
+        """
+        # Generate synchronous exception entry at offset 0
+        sync_branch_addr = vector_base_addr
+
+        self.notice(
+            "EXCEPTION HANDLER [Vector]: sync vector base 0x%x, "
+            "offset 0x0, set %s/%s"
+            % (vector_base_addr, privLevel, securityState)
+        )
+        self.debugPrint(
+            "%s VECTOR SYNC OFFSET 0x0, BR ADDR: 0x%x, "
+            "DISPATCH ADDR: 0x%x"
+            % (priv_level_security_state, sync_branch_addr, sync_dispatch_addr)
+        )
+
+        self.genRelativeBranchAtAddr(sync_branch_addr, sync_dispatch_addr)
+        self._recordSpecificHandlerBoundary(
+            default_mem_bank,
+            self.getVectorEntryErrorCode(),
+            sync_branch_addr,
+            sync_branch_addr,
+        )
+
+        # Generate interrupt entries at offset 4*cause for each interrupt type
+        interrupt_offsets = self.getInterruptVectorOffsets()
+        for (vec_offset, interrupt_class) in interrupt_offsets:
+            branch_addr = vector_base_addr + vec_offset
+
+            self.notice(
+                "EXCEPTION HANDLER [Vector]: interrupt %s at vector base 0x%x, "
+                "offset 0x%x, set %s/%s"
+                % (interrupt_class.name, vector_base_addr, vec_offset, privLevel, securityState)
+            )
+            self.debugPrint(
+                "%s VECTOR INTERRUPT %s OFFSET 0x%x, BR ADDR: 0x%x"
+                % (priv_level_security_state, interrupt_class.name, vec_offset, branch_addr)
+            )
+
+            # Generate the interrupt handler for this interrupt type
+            handler_set.generateVectorInterruptHandler(interrupt_class, securityState)
+
+            # Generate jump to the interrupt handler at the vector entry
+            save_pc = self.getPEstate("PC")
+            self.setPEstate("PC", branch_addr)
+            handler_set.genJumpToVectorInterruptHandler(interrupt_class, securityState)
+            self.setPEstate("PC", save_pc)
+
+            self._recordSpecificHandlerBoundary(
+                default_mem_bank,
+                self.getVectorEntryErrorCode(),
+                branch_addr,
+                branch_addr,
+            )
 
     # reserve registers (if required) only after all handlers, all modes, have
     # been generated
