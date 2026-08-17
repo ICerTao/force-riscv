@@ -1,0 +1,12 @@
+1. gitlab网址：gitlab.st.net/yangcheng/force-riscv
+2. 主要分支（使用频率较高）：
+   1. NJ_dev_dv_test
+      1. force-riscv代码重构，加速虚拟化大页的访问 ----53a4ed08
+      2. pma 配置区域变成 0xFFFD_F600_0000,且magic地址不扩展
+      3. pma随机前端代码以及相应的后端约束 ----c2a88f97
+   2. MJ_longtail_dev_dv_test
+      1. force-riscv代码重构，加速虚拟化大页的访问 ----53a4ed08
+      2. pma随机前端代码以及相应的后端约束 ----c2a88f97
+   3. dev_dv_test
+      1. 无重大改动，主要是针对conf上面的问题进行针对性的修复
+

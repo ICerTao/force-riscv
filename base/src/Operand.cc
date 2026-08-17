@@ -1576,7 +1576,18 @@ namespace Force {
     const VectorLayout* vec_layout = GetDataVectorLayout(rInstr);
 
     uint64 max_stride_total = addrRangeSize - lsop_struct->DataSize();
-    uint64 max_stride = max_stride_total / (vec_layout->mElemCount - 1);
+    uint64 max_stride = 0;
+
+    // When mElemCount <= 1, there's only one element (or none), so stride doesn't affect
+    // memory access pattern. In this case, stride can be any value.
+    // Avoid divide-by-zero when mElemCount == 1.
+    if (vec_layout->mElemCount > 1) {
+      max_stride = max_stride_total / (vec_layout->mElemCount - 1);
+    } else {
+      // With only one element, stride is irrelevant for address calculation.
+      // Use max_stride_total as a reasonable upper bound for stride selection.
+      max_stride = max_stride_total;
+    }
 
     // Randomly select a stride value between plus or minus the maximum stride value
     ConstraintSet stride_constr(0, max_stride);

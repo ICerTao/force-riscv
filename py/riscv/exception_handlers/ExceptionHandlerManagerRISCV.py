@@ -31,9 +31,16 @@ from base.exception_handlers.MemoryBankHandlerRegistry import (
 from riscv.MemoryBank import MemoryBankRISCV
 from riscv.PrivilegeLevel import PrivilegeLevelRISCV
 from riscv.SecurityState import SecurityStateRISCV
-from riscv.exception_handlers.ExceptionClass import ExceptionClassRISCV
+from riscv.exception_handlers.ExceptionClass import (
+    ExceptionClassRISCV,
+    InterruptClassRISCV,
+)
 from riscv.exception_handlers.HandlerSubroutineGenerator import (
     HandlerSubroutineGeneratorRISCV,
+)
+from riscv.exception_handlers.VectorInterruptHandlers import (
+    getDefaultHandlerClass,
+    INTERRUPT_HANDLER_MAP,
 )
 
 
@@ -42,6 +49,20 @@ class ExceptionHandlerManagerRISCV(ExceptionHandlerManager):
         super().__init__(gen_thread, factory)
 
         self.mGenThread = gen_thread
+
+        # Vector mode configuration (default: Direct mode)
+        # Can be set via --option "VectorAsyncExceptionMode=1" on command line
+        self.mVectorAsyncExceptionMode = False
+        (vector_mode_opt, valid) = self.getOption("VectorAsyncExceptionMode")
+        if valid and vector_mode_opt in ("1", "True", "true", "yes"):
+            self.mVectorAsyncExceptionMode = True
+            self.notice(
+                "[ExceptionHandlerManagerRISCV] Vector mode enabled via option"
+            )
+
+        # Custom interrupt handlers for Vector mode
+        # Key: InterruptClassRISCV, Value: (module_name, class_name)
+        self.mCustomInterruptHandlers = {}
 
         for mem_bank in MemoryBankRISCV:
             self.memBankHandlerRegistryRepo.addMemoryBankHandlerRegistry(
@@ -138,17 +159,123 @@ class ExceptionHandlerManagerRISCV(ExceptionHandlerManager):
         assignment_file_path = os.path.join(os.path.dirname(__file__), assignment_file_name)
         return assignment_file_path
 
+    def setVectorAsyncExceptionMode(self, aEnabled):
+        """Enable or disable Vector mode for asynchronous exceptions (interrupts).
+
+        In Vector mode (MODE=1), interrupts jump to BASE + 4*cause instead of
+        BASE. Each interrupt type has its own entry point.
+
+        In Direct mode (MODE=0, default), all exceptions/interrupts jump to BASE.
+
+        Args:
+            aEnabled: True to enable Vector mode, False for Direct mode
+        """
+        self.mVectorAsyncExceptionMode = aEnabled
+        # Propagate setting to thread handler set
+        if self.thread_handler_set is not None:
+            self.thread_handler_set.setVectorMode(aEnabled)
+        self.notice(
+            "[ExceptionHandlerManagerRISCV] Vector async exception mode: %s"
+            % ("ENABLED" if aEnabled else "DISABLED")
+        )
+
+    def isVectorAsyncExceptionMode(self):
+        """Return whether Vector mode is enabled for async exceptions."""
+        return self.mVectorAsyncExceptionMode
+
+    def registerVectorInterruptHandler(
+        self, aInterruptClass, aModuleName, aClassName
+    ):
+        """Register a custom interrupt handler for Vector mode.
+
+        This allows users to provide custom handler classes for specific
+        interrupt types (Timer, Software, External).
+
+        Args:
+            aInterruptClass: InterruptClassRISCV enum value
+            aModuleName: Python module name containing the handler class
+            aClassName: Name of the handler class
+
+        Example:
+            self.registerVectorInterruptHandler(
+                InterruptClassRISCV.MACHINE_TIMER,
+                "my_handlers",
+                "MyTimerHandler"
+            )
+        """
+        if not isinstance(aInterruptClass, InterruptClassRISCV):
+            self.error(
+                "registerVectorInterruptHandler: aInterruptClass must be "
+                "InterruptClassRISCV enum, got %s" % type(aInterruptClass)
+            )
+        self.mCustomInterruptHandlers[aInterruptClass] = (aModuleName, aClassName)
+        self.notice(
+            "[ExceptionHandlerManagerRISCV] Registered custom handler for %s: %s.%s"
+            % (aInterruptClass.name, aModuleName, aClassName)
+        )
+
+    def getInterruptHandlerInfo(self, aInterruptClass):
+        """Get the handler module and class name for an interrupt type.
+
+        Returns custom handler if registered, otherwise returns default handler.
+
+        Args:
+            aInterruptClass: InterruptClassRISCV enum value
+
+        Returns:
+            Tuple of (module_name, class_name)
+        """
+        if aInterruptClass in self.mCustomInterruptHandlers:
+            return self.mCustomInterruptHandlers[aInterruptClass]
+
+        # Return default handler info
+        default_handler_class = getDefaultHandlerClass(aInterruptClass)
+        return (
+            "riscv.exception_handlers.VectorInterruptHandlers",
+            default_handler_class.__name__,
+        )
+
     # initialize vector base address registers for current thread from
     # exception set addresses
     def initializeVectorBaseAddressRegisters(self):
         mtvec_val = self.thread_handler_set.getVectorBaseAddress(
             PrivilegeLevelRISCV.M, SecurityStateRISCV.DEFAULT
         )
+
+        # Set MODE bits based on vector mode configuration
+        # MODE=0: Direct mode (all traps to BASE)
+        # MODE=1: Vector mode (async interrupts to BASE + 4*cause)
+        if self.mVectorAsyncExceptionMode:
+            mtvec_val |= 0x1  # Set MODE=1 for Vector mode
+            self.notice(
+                "[ExceptionHandlerManagerRISCV] Setting mtvec to Vector mode: 0x%x"
+                % mtvec_val
+            )
+        else:
+            # MODE=0 is default, base address should be aligned
+            self.notice(
+                "[ExceptionHandlerManagerRISCV] Setting mtvec to Direct mode: 0x%x"
+                % mtvec_val
+            )
+
         self.initializeRegister("mtvec", mtvec_val)
 
         stvec_val = self.thread_handler_set.getVectorBaseAddress(
             PrivilegeLevelRISCV.S, SecurityStateRISCV.DEFAULT
         )
+
+        if self.mVectorAsyncExceptionMode:
+            stvec_val |= 0x1  # Set MODE=1 for Vector mode
+            self.notice(
+                "[ExceptionHandlerManagerRISCV] Setting stvec to Vector mode: 0x%x"
+                % stvec_val
+            )
+        else:
+            self.notice(
+                "[ExceptionHandlerManagerRISCV] Setting stvec to Direct mode: 0x%x"
+                % stvec_val
+            )
+
         self.initializeRegister("stvec", stvec_val)
 
     def getExceptionClass(self, exceptionClassName):
@@ -223,7 +350,11 @@ class ExceptionHandlerManagerRISCV(ExceptionHandlerManager):
                     self.exceptions_stack,
                 )
                 self.thread_handler_set.assignAsynchronousExceptionHandler("FastEmptyHandlerRISCV")
+            elif self.mVectorAsyncExceptionMode:
+                # Vector mode: register handlers for each interrupt type
+                self._registerVectorModeHandlers(registry)
             else:
+                # Direct mode: use single asynchronous handler
                 registry.registerExceptHandlerWithClassName(
                     "riscv.exception_handlers.AsynchronousHandlers",
                     "AsynchronousHandlerRISCV",
@@ -233,3 +364,37 @@ class ExceptionHandlerManagerRISCV(ExceptionHandlerManager):
                 self.thread_handler_set.assignAsynchronousExceptionHandler(
                     "AsynchronousHandlerRISCV"
                 )
+
+    def _registerVectorModeHandlers(self, aRegistry):
+        """Register interrupt handlers for Vector mode.
+
+        In Vector mode, we register separate handlers for each interrupt type:
+        - Timer interrupts (M and S)
+        - Software interrupts (M and S)
+        - External interrupts (M and S)
+        """
+        self.notice(
+            "[ExceptionHandlerManagerRISCV] Registering Vector mode interrupt handlers"
+        )
+
+        # Register handlers for each interrupt type
+        for interrupt_class in InterruptClassRISCV:
+            module_name, class_name = self.getInterruptHandlerInfo(interrupt_class)
+
+            self.notice(
+                "[ExceptionHandlerManagerRISCV] Registering %s handler: %s.%s"
+                % (interrupt_class.name, module_name, class_name)
+            )
+
+            # Register the handler class with the registry
+            aRegistry.registerExceptHandlerWithClassName(
+                module_name,
+                class_name,
+                self.factory,
+                self.exceptions_stack,
+            )
+
+        # Assign vector interrupt handlers to thread handler set
+        self.thread_handler_set.assignVectorInterruptHandlers(
+            self.mCustomInterruptHandlers
+        )

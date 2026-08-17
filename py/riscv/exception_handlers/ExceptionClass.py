@@ -41,3 +41,20 @@ class ExceptionClassRISCV(Enum):
             return self.value < other.value
 
         return NotImplemented
+
+
+# RISC-V Interrupt types (mcause/scause with interrupt bit set)
+# These are asynchronous exceptions triggered by hardware interrupts
+class InterruptClassRISCV(Enum):
+    SUPERVISOR_SOFTWARE = 0x1   # Supervisor software interrupt
+    MACHINE_SOFTWARE = 0x3      # Machine software interrupt
+    SUPERVISOR_TIMER = 0x5      # Supervisor timer interrupt
+    MACHINE_TIMER = 0x7         # Machine timer interrupt
+    SUPERVISOR_EXTERNAL = 0x9   # Supervisor external interrupt
+    MACHINE_EXTERNAL = 0xB      # Machine external interrupt
+
+    def __lt__(self, other):
+        if self.__class__ is other.__class__:
+            return self.value < other.value
+
+        return NotImplemented

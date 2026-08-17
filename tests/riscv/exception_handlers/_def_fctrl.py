@@ -16,6 +16,14 @@
 control_items = [
     {"fname": "assembly_helper_force.py"},
     {
+        "fname": "software_interrupt_test_force.py",
+        "options": {"max-instr": 5000},
+        "generator": {
+            "--max-instr": 5000,
+            "--options": '"PrivilegeLevel=3,PagingDisabled=1"',
+        },
+    },
+    {
         "fname": "exception_counts_force.py",
         "generator": {"--options": '"handlers_set=Fast"'},
     },
